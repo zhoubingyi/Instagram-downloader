@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+file=Instagram-downloader.user.js
+git diff --cached --quiet -- "$file" && exit 0
+git cat-file -e "HEAD:$file" 2>/dev/null || exit 0
+test -f "$file" || exit 0
+if ! git diff --quiet -- "$file"; then
+    echo '请先将脚本改动全部暂存，以免漏掉版本号更新。' >&2
+    exit 1
+fi
+previous=$(git show "HEAD:$file" | awk '/^\/\/ @version / {print $3;exit}')
+PREVIOUS="$previous" /usr/bin/perl -i -pe '
+    if (m{^// \@version +([0-9]+\.[0-9]+\.[0-9]+)$}) {
+        my ($a,$b,$c) = split /\./,$ENV{PREVIOUS};
+        my ($x,$y,$z) = split /\./,$1;
+        if ($x < $a || ($x == $a && ($y < $b || ($y == $b && $z <= $c)))) {
+            $_ = "// \@version      $a.$b." . ($c+1) . "\n";
+        }
+    }
+' "$file"
+git add -- "$file"
