@@ -3,7 +3,8 @@
 // @name:zh-CN   Instagram 图组下载助手
 // @namespace    https://github.com/zhoubingyi/Instagram-downloader
 // @author       zhoubingyi
-// @version      2.0.0
+// @icon         https://www.google.com/s2/favicons?sz=64&domain=instagram.com
+// @version      2.0.1
 // @description  Save Instagram photos, videos, stories and avatars. Download carousels as one ordered ZIP.
 // @description:zh-CN  一键保存 Instagram 图片、视频、头像和限时动态，多图帖子按顺序打包下载。
 // @homepageURL  https://github.com/zhoubingyi/Instagram-downloader
