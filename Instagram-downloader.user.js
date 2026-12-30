@@ -4,7 +4,7 @@
 // @namespace    https://github.com/zhoubingyi/Instagram-downloader
 // @author       zhoubingyi
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=instagram.com
-// @version      2.0.3
+// @version      2.0.4
 // @description  Save Instagram photos, videos, stories and avatars. Download carousels as one ordered ZIP.
 // @description:zh-CN  一键保存 Instagram 图片、视频、头像和限时动态，多图帖子按顺序打包下载。
 // @homepageURL  https://github.com/zhoubingyi/Instagram-downloader
@@ -31,19 +31,25 @@
         return String(result);
     }
 
+    async function requestInfo(path) {
+        try {
+            const app = [...document.scripts].map(s =>
+                s.textContent.match(/"(?:X-IG-App-ID|instagramWebFBAppId)"\s*:\s*"?(\d+)/)?.[1]
+            ).find(Boolean) || '936619743392459';
+            const response = await fetch(path, {
+                headers: { 'X-IG-App-ID': app, Accept: 'application/json' }
+            });
+            if (response.ok) return await response.json();
+        } catch (error) {
+            console.warn('Album Saver', error);
+        }
+    }
+
     const pending = new Map();
     async function lookup(number) {
         if (!number) return;
         if (pending.has(number)) return pending.get(number);
-        const task = (async () => {
-            const app = [...document.scripts].map(s =>
-                s.textContent.match(/"(?:X-IG-App-ID|instagramWebFBAppId)"\s*:\s*"?(\d+)/)?.[1]
-            ).find(Boolean) || '936619743392459';
-            const res = await fetch('/api/v1/media/' + number + '/info/', {
-                headers: { 'X-IG-App-ID': app, Accept: 'application/json' }
-            });
-            if (res.ok) return (await res.json()).items?.[0];
-        })().catch(e => console.warn('Album Saver', e));
+        const task = requestInfo('/api/v1/media/' + number + '/info/').then(data => data?.items?.[0]);
         pending.set(number, task);
         try { return await task; }
         finally { pending.delete(number); }
@@ -78,16 +84,96 @@
         return `Instagram-${owner}-${day}_${time}`;
     }
 
+    // 在发起请求之前记录画面，避免自动播放切换后取到下一条。
+    function captureStory() {
+        const frames = [...document.querySelectorAll('video, img')].flatMap(node => {
+            if (node.closest('header, [aria-hidden="true"]')) return [];
+            const r = node.getBoundingClientRect();
+            const w = Math.min(innerWidth, r.right) - Math.max(0, r.left);
+            const h = Math.min(innerHeight, r.bottom) - Math.max(0, r.top);
+            if (w < 100 || h < 120) return [];
+            if (node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return [];
+            const center = Math.abs((r.left + r.right - innerWidth) / 2);
+            const score = (w * h) / (1 + center / innerWidth) * (node.tagName === 'VIDEO' ? 1.1 : 1);
+            return [{ node, score }];
+        });
+        const node = frames.sort((a, b) => b.score - a.score)[0]?.node;
+        let root = node?.parentElement;
+        while (root && !root.querySelector('time[datetime],header')) root = root.parentElement;
+        root ||= document;
+        const date = root.querySelector('time[datetime]')?.dateTime;
+        const author = [...root.querySelectorAll('a[href^="/"],a[href^="https://www.instagram.com/"]')]
+            .map(a => a.pathname.match(/^\/([\w.]+)\/?$/)?.[1]).find(Boolean);
+        const video = node?.tagName === 'VIDEO';
+        const urls = [source(node), node?.querySelector('source')?.src, node?.getAttribute('src')].filter(Boolean);
+        const preview = video ? node.poster : urls[0];
+        const url = urls.find(x => x.startsWith('https:')) || urls[0];
+        // 预览图的缓存标识有时包含单条媒体编号。
+        let mediaId;
+        if (preview) {
+            const key = new URL(preview, location.href).searchParams.get('ig_cache_key');
+            if (key) {
+                try {
+                    mediaId = atob(key.split('.')[0]).match(/^(\d{12,})/)?.[1];
+                } catch { /* 无可用编号，继续按时间或路径匹配。 */ }
+            }
+        }
+        const progress = [...root.querySelectorAll('[role="progressbar"]')];
+        const current = progress.findIndex(el => {
+            const value = Number(el.getAttribute('aria-valuenow'));
+            return value > 0 && value < Number(el.getAttribute('aria-valuemax') || 100);
+        });
+        return { author, date, url, preview, video, mediaId, current, count: progress.length };
+    }
+
+    function matchStory(items, frame) {
+        const identified = frame.mediaId && items.find(item => String(item.id || item.pk).split('_')[0] === frame.mediaId);
+        if (identified) return identified;
+        const paths = [frame.url, frame.preview].filter(Boolean).map(link => new URL(link, location.href).pathname);
+        const matching = items.filter(item => {
+            const variants = [...(item.video_versions || []), ...(item.image_versions2?.candidates || [])];
+            return variants.some(v => v.url && paths.includes(new URL(v.url, location.href).pathname));
+        });
+        if (matching.length === 1) return matching[0];
+        const time = Date.parse(frame.date) / 1000;
+        const dated = items.filter(item => Math.abs(item.taken_at - time) < 1);
+        if (dated.length === 1) return dated[0];
+        if (frame.current >= 0 && frame.count === items.length) return items[frame.current];
+        if (items.length === 1) return items[0];
+    }
+
+    async function collectStory() {
+        const [, , user, id] = location.pathname.split('/');
+        const frame = captureStory();
+        const highlight = user === 'highlights';
+        let item, owner;
+        if (highlight && /^\d+$/.test(id)) {
+            const key = 'highlight:' + id;
+            const data = await requestInfo('/api/v1/feed/reels_media/?reel_ids=' + encodeURIComponent(key));
+            const reel = data?.reels?.[key] || data?.reels_media?.find(r => r.id === key || String(r.id) === id);
+            owner = reel?.user?.username;
+            item = matchStory(reel?.items || [], frame);
+            if (!item && frame.mediaId) item = await lookup(frame.mediaId);
+        } else if (!highlight && /^\d+$/.test(id)) {
+            item = await lookup(id);
+        }
+        const link = best(item) || frame.url;
+        if (!link || (frame.video && link.startsWith('blob:'))) {
+            throw new Error('未能取得当前动态的视频或图片，请等待加载完成后暂停再试');
+        }
+        const author = owner || item?.user?.username || (highlight ? frame.author : user);
+        return { name: downloadName(author, item?.taken_at, frame.date), links: [link] };
+    }
+
     async function collect(scope, kind, all) {
         if (kind === 'avatar') {
             return { name: downloadName(location.pathname.split('/')[1]), links: [source(scope.querySelector('img'))] };
         }
-        const story = kind === 'story';
+        if (kind === 'story') return collectStory();
         const anchor = scope.querySelector('time')?.closest('a') ||
             scope.querySelector('a[href*="/p/"],a[href*="/reel/"]');
         const code = anchor?.pathname.match(route)?.[1] || location.pathname.match(route)?.[1];
-        const storyId = location.pathname.match(/^\/stories\/(?!highlights\/)[^/]+\/(\d+)/)?.[1];
-        const number = story ? storyId : code && decodeCode(code);
+        const number = code && decodeCode(code);
         const view = onScreen(scope);
         const fallback = source(view);
         const dots = [...scope.querySelectorAll('._acnb')];
@@ -97,11 +183,10 @@
         const album = info?.carousel_media || [];
         const owner = info?.user?.username || info?.caption?.user?.username ||
             scope.querySelector('header a[href^="/"]')?.pathname.split('/')[1] ||
-            (story ? location.pathname.match(/^\/stories\/(?!highlights\/)([^/]+)/)?.[1] :
-                (anchor?.pathname || location.pathname).match(/^\/([\w.]+)\/(?:p|reel)\//)?.[1]);
+            (anchor?.pathname || location.pathname).match(/^\/([\w.]+)\/(?:p|reel)\//)?.[1];
         const name = downloadName(owner, info?.taken_at, scope.querySelector('time[datetime]')?.dateTime);
         const expected = Math.max(album.length, info?.carousel_media_count || 0, dots.length);
-        if (all && !story && (expected > 1 || info?.media_type === 8 || scope.querySelector('li[style*="translateX"]'))) {
+        if (all && (expected > 1 || info?.media_type === 8 || scope.querySelector('li[style*="translateX"]'))) {
             if (expected >= 2 && album.length === expected) return { name, links: album.map(best) };
             const slots = new Map();
             for (const li of scope.querySelectorAll('li[style*="translateX"]')) {
@@ -192,15 +277,20 @@
     const openIcon = '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 482.239 482.239" fill="currentColor"><path d="m465.016 0h-344.456c-9.52 0-17.223 7.703-17.223 17.223v86.114h-86.114c-9.52 0-17.223 7.703-17.223 17.223v344.456c0 9.52 7.703 17.223 17.223 17.223h344.456c9.52 0 17.223-7.703 17.223-17.223v-86.114h86.114c9.52 0 17.223-7.703 17.223-17.223v-344.456c0-9.52-7.703-17.223-17.223-17.223zm-120.56 447.793h-310.01v-310.01h310.011v310.01zm103.337-103.337h-68.891v-223.896c0-9.52-7.703-17.223-17.223-17.223h-223.896v-68.891h310.011v310.01z"/></svg>';
 
     function attach(root, host, kind) {
-        if (!host || root.querySelector('[' + marker + ']')) return;
+        if (!host || root.querySelector('[' + marker + '="' + kind + '"]')) return;
         const bar = document.createElement('span');
         bar.setAttribute(marker, kind);
         bar.style.cssText = 'display:inline-flex;align-items:center;gap:14px;margin:8px 0 0 16px;position:relative;z-index:999;vertical-align:middle';
-        if (kind === 'story') bar.style.color = 'white';
+        if (kind === 'story') {
+            bar.style.cssText += ';position:fixed;top:76px;right:16px;z-index:2147483647;background:#111a;color:white;padding:10px 12px;border-radius:24px';
+            for (const event of ['pointerdown', 'pointerup', 'touchstart', 'touchend']) {
+                bar.addEventListener(event, e => e.stopPropagation());
+            }
+        }
         for (const save of [false, true]) {
             const button = document.createElement('button');
             button.type = 'button';
-            button.title = save ? '下载整组 (Alt+K)' : '打开当前媒体 (Alt+I)';
+            button.title = save ? (kind === 'story' ? '下载当前动态 (Alt+K)' : '下载整组 (Alt+K)') : '打开当前媒体 (Alt+I)';
             button.setAttribute('aria-label', button.title);
             button.style.cssText = 'display:inline-flex;border:0;background:transparent;color:inherit;cursor:pointer;margin:0;padding:0';
             button.innerHTML = save ? downloadIcon : openIcon;
@@ -227,9 +317,6 @@
     }
 
     const savePostSelector = 'article *:not(li)>*>*>*>div:not([class])>div[role="button"]:not([style]):not([tabindex="-1"])';
-    const playSvgPathSelector = 'path[d="M5.888 22.5a3.46 3.46 0 0 1-1.721-.46l-.003-.002a3.451 3.451 0 0 1-1.72-2.982V4.943a3.445 3.445 0 0 1 5.163-2.987l12.226 7.059a3.444 3.444 0 0 1-.001 5.967l-12.22 7.056a3.462 3.462 0 0 1-1.724.462Z"]';
-    const pauseSvgPathSelector = 'path[d="M15 1c-3.3 0-6 1.3-6 3v40c0 1.7 2.7 3 6 3s6-1.3 6-3V4c0-1.7-2.7-3-6-3zm18 0c-3.3 0-6 1.3-6 3v40c0 1.7 2.7 3 6 3s6-1.3 6-3V4c0-1.7-2.7-3-6-3z"]';
-
     // 信息流沿用原版收藏按钮的挂载点，详情页按收藏图标定位。
     function postHost(post) {
         const anchors = post.querySelectorAll(savePostSelector);
@@ -247,14 +334,12 @@
     }
 
     function scan() {
+        const storyBar = document.querySelector('[data-zy-album="story"]');
         if (location.pathname.startsWith('/stories/')) {
-            for (const header of document.querySelectorAll('section header')) {
-                const control = header.querySelector(playSvgPathSelector + ',' + pauseSvgPathSelector)?.closest('svg');
-                const host = control?.parentElement?.parentElement?.parentElement?.parentElement;
-                attach(header.closest('section'), host || header, 'story');
-            }
+            if (!storyBar) attach(document.body, document.body, 'story');
             return;
         }
+        storyBar?.remove();
         const posts = [...document.querySelectorAll('article')];
         const main = document.querySelector('main');
         if (!posts.length && main && route.test(location.pathname)) posts.push(main);
@@ -271,7 +356,8 @@
 
     document.addEventListener('keydown', event => {
         if (!event.altKey || event.repeat || event.target.isContentEditable || event.target.matches?.('input,textarea')) return;
-        const bars = [...document.querySelectorAll('[' + marker + ']')];
+        const selector = location.pathname.startsWith('/stories/') ? '[data-zy-album="story"]' : '[' + marker + ']';
+        const bars = [...document.querySelectorAll(selector)];
         const distance = bar => Math.abs(bar.getBoundingClientRect().top - innerHeight / 2);
         const bar = bars.filter(b => b.getClientRects().length).sort((a, b) => distance(a) - distance(b))[0];
         if (!bar) return;
