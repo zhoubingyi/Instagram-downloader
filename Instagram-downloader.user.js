@@ -4,7 +4,7 @@
 // @namespace    https://github.com/zhoubingyi/Instagram-downloader
 // @author       zhoubingyi
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=instagram.com
-// @version      2.0.6
+// @version      2.0.7
 // @description  Save Instagram photos, videos, stories and avatars. Download carousels as one ordered ZIP.
 // @description:zh-CN  一键保存 Instagram 图片、视频、头像和限时动态，多图帖子按顺序打包下载。
 // @homepageURL  https://github.com/zhoubingyi/Instagram-downloader
@@ -358,7 +358,9 @@
     const notices = document.createElement('div');
     notices.style.cssText = 'position:fixed;bottom:calc(32px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:2147483647;display:grid;justify-items:center;gap:8px;pointer-events:none';
 
-    function showProgress(button) {
+    function showProgress(button, story) {
+        const bar = button.parentElement;
+        if (story) bar.querySelector('[role="status"]')?.remove();
         const icon = button.firstElementChild;
         const spinner = document.createElement('span');
         spinner.setAttribute('aria-hidden', 'true');
@@ -373,8 +375,14 @@
         small.style.width = small.style.height = '16px';
         const label = document.createElement('span');
         notice.append(small, label);
-        notices.append(notice);
-        if (!notices.isConnected) document.body.append(notices);
+        if (story) {
+            // 固定在快拍工具栏左侧，进度变化时保持按钮位置不动。
+            notice.style.cssText += 'position:absolute;right:calc(100% + 6px);top:0;height:44px;box-sizing:border-box;pointer-events:none';
+            bar.prepend(notice);
+        } else {
+            notices.append(notice);
+            if (!notices.isConnected) document.body.append(notices);
+        }
         for (const ring of [spinner, small]) {
             ring.animate?.([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
                 { duration: 800, iterations: Infinity });
@@ -382,19 +390,19 @@
         const update = text => {
             label.textContent = button.title = text;
         };
-        update('正在读取媒体…');
+        update(story ? '正在读取快拍…' : '正在读取媒体…');
         return {
             update,
-            finish(success) {
+            finish(count) {
                 button.replaceChildren(icon);
                 button.removeAttribute('aria-busy');
                 button.style.cursor = 'pointer';
                 small.remove();
-                label.textContent = success ? '已提交到浏览器下载' : '下载失败';
+                label.textContent = count ? (story ? `✓ 已提交下载 · ${count} 条` : '已提交到浏览器下载') : '下载失败';
                 setTimeout(() => {
                     notice.remove();
                     if (!notices.childElementCount) notices.remove();
-                }, 1800);
+                }, story ? 4000 : 1800);
             }
         };
     }
@@ -405,7 +413,7 @@
         bar.setAttribute(marker, kind);
         bar.style.cssText = 'display:inline-flex;align-items:center;gap:14px;margin:8px 0 0 16px;position:relative;z-index:999;vertical-align:middle';
         if (kind === 'story') {
-            bar.style.cssText += ';position:fixed;top:76px;right:16px;z-index:2147483647;background:#111a;color:white;padding:10px 12px;border-radius:24px';
+            bar.style.cssText += 'position:fixed;top:76px;right:16px;z-index:2147483647;background:#111a;color:white;padding:10px 12px;border-radius:24px';
             for (const event of ['pointerdown', 'pointerup', 'touchstart', 'touchend']) {
                 bar.addEventListener(event, e => e.stopPropagation());
             }
@@ -423,16 +431,16 @@
                 event.preventDefault();
                 if (button.disabled) return;
                 button.disabled = true;
-                const progress = save ? showProgress(button) : null;
-                let done = false;
+                const progress = save ? showProgress(button, kind === 'story') : null;
+                let downloaded = 0;
                 try {
                     const batch = await collect(root, kind, save);
                     await deliver(batch, save, progress?.update);
-                    done = true;
+                    downloaded = batch.links.length;
                 } catch (error) {
                     alert('Instagram 图组下载助手\n' + error.message);
                 } finally {
-                    progress?.finish(done);
+                    progress?.finish(downloaded);
                     button.disabled = false;
                     button.title = title;
                 }
@@ -465,6 +473,13 @@
             if (!storyBar) attach(document.body, document.body, 'story');
             return;
         }
+        // 如果快拍自动播放结束，仍在页面底部显示正在进行的任务。
+        const status = storyBar?.querySelector('[role="status"]');
+        if (status) {
+            status.style.position = 'static';
+            notices.append(status);
+            if (!notices.isConnected) document.body.append(notices);
+        }
         storyBar?.remove();
         const posts = [...document.querySelectorAll('article')];
         const main = document.querySelector('main');
@@ -488,7 +503,7 @@
         const bar = bars.filter(b => b.getClientRects().length).sort((a, b) => distance(a) - distance(b))[0];
         if (!bar) return;
         if (event.code === 'KeyK') bar.lastElementChild.click();
-        if (event.code === 'KeyI') bar.firstElementChild.click();
+        if (event.code === 'KeyI') bar.querySelector('button').click();
         if (event.code === 'KeyJ' || event.code === 'KeyL') {
             const scope = bar.closest('article,main');
             const prev = event.code === 'KeyJ';
