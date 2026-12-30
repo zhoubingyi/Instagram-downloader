@@ -4,7 +4,7 @@
 // @namespace    https://github.com/zhoubingyi/Instagram-downloader
 // @author       zhoubingyi
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=instagram.com
-// @version      2.0.5
+// @version      2.0.6
 // @description  Save Instagram photos, videos, stories and avatars. Download carousels as one ordered ZIP.
 // @description:zh-CN  一键保存 Instagram 图片、视频、头像和限时动态，多图帖子按顺序打包下载。
 // @homepageURL  https://github.com/zhoubingyi/Instagram-downloader
@@ -286,7 +286,7 @@
         if (!save) return navigate(links[0]);
         const files = [];
         for (const [i, link] of links.entries()) {
-            report((i + 1) + '/' + links.length);
+            report(`正在下载 ${i + 1} / ${links.length}`);
             const response = await fetch(link).catch(() => {
                 throw new Error('第 ' + (i + 1) + ' 项网络请求失败，请重新打开页面再试');
             });
@@ -299,6 +299,7 @@
             files.push({ blob, name: base + '.' + (format === 'jpeg' ? 'jpg' : format) });
         }
         const packed = files.length > 1;
+        if (packed) report('正在打包 ZIP…');
         const href = URL.createObjectURL(packed ? await makeZip(files) : files[0].blob);
         navigate(href, packed ? name + '.zip' : files[0].name);
         setTimeout(() => URL.revokeObjectURL(href), 60000);
@@ -353,6 +354,51 @@
     const downloadIcon = '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 477.867 477.867" fill="currentColor"><path d="M443.733,307.2c-9.426,0-17.067,7.641-17.067,17.067v102.4c0,9.426-7.641,17.067-17.067,17.067H68.267 c-9.426,0-17.067-7.641-17.067-17.067v-102.4c0-9.426-7.641-17.067-17.067-17.067s-17.067,7.641-17.067,17.067v102.4 c0,28.277,22.923,51.2,51.2,51.2H409.6c28.277,0,51.2-22.923,51.2-51.2v-102.4C460.8,314.841,453.159,307.2,443.733,307.2z"/><path d="M335.947,295.134c-6.614-6.387-17.099-6.387-23.712,0L256,351.334V17.067C256,7.641,248.359,0,238.933,0 s-17.067,7.641-17.067,17.067v334.268l-56.201-56.201c-6.78-6.548-17.584-6.36-24.132,0.419c-6.388,6.614-6.388,17.099,0,23.713 l85.333,85.333c6.657,6.673,17.463,6.687,24.136,0.031c0.01-0.01,0.02-0.02,0.031-0.031l85.333-85.333 C342.915,312.486,342.727,301.682,335.947,295.134z"/></svg>';
     const openIcon = '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 482.239 482.239" fill="currentColor"><path d="m465.016 0h-344.456c-9.52 0-17.223 7.703-17.223 17.223v86.114h-86.114c-9.52 0-17.223 7.703-17.223 17.223v344.456c0 9.52 7.703 17.223 17.223 17.223h344.456c9.52 0 17.223-7.703 17.223-17.223v-86.114h86.114c9.52 0 17.223-7.703 17.223-17.223v-344.456c0-9.52-7.703-17.223-17.223-17.223zm-120.56 447.793h-310.01v-310.01h310.011v310.01zm103.337-103.337h-68.891v-223.896c0-9.52-7.703-17.223-17.223-17.223h-223.896v-68.891h310.011v310.01z"/></svg>';
 
+    // 状态提示独立于播放器，自动切换快拍时也能看见进度。
+    const notices = document.createElement('div');
+    notices.style.cssText = 'position:fixed;bottom:calc(32px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:2147483647;display:grid;justify-items:center;gap:8px;pointer-events:none';
+
+    function showProgress(button) {
+        const icon = button.firstElementChild;
+        const spinner = document.createElement('span');
+        spinner.setAttribute('aria-hidden', 'true');
+        spinner.style.cssText = 'display:inline-block;box-sizing:border-box;width:24px;height:24px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%';
+        button.replaceChildren(spinner);
+        button.setAttribute('aria-busy', 'true');
+        button.style.cursor = 'progress';
+        const notice = document.createElement('div');
+        notice.setAttribute('role', 'status');
+        notice.style.cssText = 'display:flex;gap:10px;align-items:center;background:#19191fee;color:white;box-shadow:0 3px 14px #0003;border-radius:24px;padding:11px 18px;white-space:nowrap;font:500 14px/20px system-ui;font-variant-numeric:tabular-nums';
+        const small = spinner.cloneNode();
+        small.style.width = small.style.height = '16px';
+        const label = document.createElement('span');
+        notice.append(small, label);
+        notices.append(notice);
+        if (!notices.isConnected) document.body.append(notices);
+        for (const ring of [spinner, small]) {
+            ring.animate?.([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+                { duration: 800, iterations: Infinity });
+        }
+        const update = text => {
+            label.textContent = button.title = text;
+        };
+        update('正在读取媒体…');
+        return {
+            update,
+            finish(success) {
+                button.replaceChildren(icon);
+                button.removeAttribute('aria-busy');
+                button.style.cursor = 'pointer';
+                small.remove();
+                label.textContent = success ? '已提交到浏览器下载' : '下载失败';
+                setTimeout(() => {
+                    notice.remove();
+                    if (!notices.childElementCount) notices.remove();
+                }, 1800);
+            }
+        };
+    }
+
     function attach(root, host, kind) {
         if (!host || root.querySelector('[' + marker + '="' + kind + '"]')) return;
         const bar = document.createElement('span');
@@ -375,17 +421,20 @@
             button.onclick = async event => {
                 event.stopPropagation();
                 event.preventDefault();
+                if (button.disabled) return;
                 button.disabled = true;
-                button.style.opacity = '0.5';
+                const progress = save ? showProgress(button) : null;
+                let done = false;
                 try {
                     const batch = await collect(root, kind, save);
-                    await deliver(batch, save, text => button.title = text);
+                    await deliver(batch, save, progress?.update);
+                    done = true;
                 } catch (error) {
                     alert('Instagram 图组下载助手\n' + error.message);
                 } finally {
+                    progress?.finish(done);
                     button.disabled = false;
                     button.title = title;
-                    button.style.opacity = '';
                 }
             };
             bar.append(button);
