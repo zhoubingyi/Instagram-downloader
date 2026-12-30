@@ -4,7 +4,7 @@
 // @namespace    https://github.com/zhoubingyi/Instagram-downloader
 // @author       zhoubingyi
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=instagram.com
-// @version      2.0.1
+// @version      2.0.2
 // @description  Save Instagram photos, videos, stories and avatars. Download carousels as one ordered ZIP.
 // @description:zh-CN  一键保存 Instagram 图片、视频、头像和限时动态，多图帖子按顺序打包下载。
 // @homepageURL  https://github.com/zhoubingyi/Instagram-downloader
@@ -174,31 +174,37 @@
 
     // 为动态加载的内容添加工具栏。
     const marker = 'data-zy-album';
+    const downloadIcon = '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 477.867 477.867" fill="currentColor"><path d="M443.733,307.2c-9.426,0-17.067,7.641-17.067,17.067v102.4c0,9.426-7.641,17.067-17.067,17.067H68.267 c-9.426,0-17.067-7.641-17.067-17.067v-102.4c0-9.426-7.641-17.067-17.067-17.067s-17.067,7.641-17.067,17.067v102.4 c0,28.277,22.923,51.2,51.2,51.2H409.6c28.277,0,51.2-22.923,51.2-51.2v-102.4C460.8,314.841,453.159,307.2,443.733,307.2z"/><path d="M335.947,295.134c-6.614-6.387-17.099-6.387-23.712,0L256,351.334V17.067C256,7.641,248.359,0,238.933,0 s-17.067,7.641-17.067,17.067v334.268l-56.201-56.201c-6.78-6.548-17.584-6.36-24.132,0.419c-6.388,6.614-6.388,17.099,0,23.713 l85.333,85.333c6.657,6.673,17.463,6.687,24.136,0.031c0.01-0.01,0.02-0.02,0.031-0.031l85.333-85.333 C342.915,312.486,342.727,301.682,335.947,295.134z"/></svg>';
+    const openIcon = '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 482.239 482.239" fill="currentColor"><path d="m465.016 0h-344.456c-9.52 0-17.223 7.703-17.223 17.223v86.114h-86.114c-9.52 0-17.223 7.703-17.223 17.223v344.456c0 9.52 7.703 17.223 17.223 17.223h344.456c9.52 0 17.223-7.703 17.223-17.223v-86.114h86.114c9.52 0 17.223-7.703 17.223-17.223v-344.456c0-9.52-7.703-17.223-17.223-17.223zm-120.56 447.793h-310.01v-310.01h310.011v310.01zm103.337-103.337h-68.891v-223.896c0-9.52-7.703-17.223-17.223-17.223h-223.896v-68.891h310.011v310.01z"/></svg>';
+
     function attach(root, host, kind) {
         if (!host || root.querySelector('[' + marker + ']')) return;
         const bar = document.createElement('span');
         bar.setAttribute(marker, kind);
-        bar.style.cssText = 'display:inline-flex;align-items:center;gap:6px;margin:4px 8px;position:relative;z-index:5';
+        bar.style.cssText = 'display:inline-flex;align-items:center;gap:14px;margin:8px 0 0 16px;position:relative;z-index:999;vertical-align:middle';
+        if (kind === 'story') bar.style.color = 'white';
         for (const save of [false, true]) {
             const button = document.createElement('button');
             button.type = 'button';
             button.title = save ? '下载整组 (Alt+K)' : '打开当前媒体 (Alt+I)';
-            button.style.cssText = 'border:0;background:transparent;color:inherit;cursor:pointer;font:600 15px system-ui;padding:6px';
-            const label = save ? '↓ 下载' : '↗';
-            button.textContent = label;
+            button.setAttribute('aria-label', button.title);
+            button.style.cssText = 'display:inline-flex;border:0;background:transparent;color:inherit;cursor:pointer;margin:0;padding:0';
+            button.innerHTML = save ? downloadIcon : openIcon;
+            const title = button.title;
             button.onclick = async event => {
                 event.stopPropagation();
                 event.preventDefault();
                 button.disabled = true;
-                button.textContent = '…';
+                button.style.opacity = '0.5';
                 try {
                     const batch = await collect(root, kind, save);
-                    await deliver(batch, save, text => button.textContent = text);
+                    await deliver(batch, save, text => button.title = text);
                 } catch (error) {
                     alert('Instagram 图组下载助手\n' + error.message);
                 } finally {
                     button.disabled = false;
-                    button.textContent = label;
+                    button.title = title;
+                    button.style.opacity = '';
                 }
             };
             bar.append(button);
@@ -206,10 +212,32 @@
         host.append(bar);
     }
 
+    const savePostSelector = 'article *:not(li)>*>*>*>div:not([class])>div[role="button"]:not([style]):not([tabindex="-1"])';
+    const playSvgPathSelector = 'path[d="M5.888 22.5a3.46 3.46 0 0 1-1.721-.46l-.003-.002a3.451 3.451 0 0 1-1.72-2.982V4.943a3.445 3.445 0 0 1 5.163-2.987l12.226 7.059a3.444 3.444 0 0 1-.001 5.967l-12.22 7.056a3.462 3.462 0 0 1-1.724.462Z"]';
+    const pauseSvgPathSelector = 'path[d="M15 1c-3.3 0-6 1.3-6 3v40c0 1.7 2.7 3 6 3s6-1.3 6-3V4c0-1.7-2.7-3-6-3zm18 0c-3.3 0-6 1.3-6 3v40c0 1.7 2.7 3 6 3s6-1.3 6-3V4c0-1.7-2.7-3-6-3z"]';
+
+    // 信息流沿用原版收藏按钮的挂载点，详情页按收藏图标定位。
+    function postHost(post) {
+        const anchors = post.querySelectorAll(savePostSelector);
+        const bookmark = post.querySelector(
+            'svg polygon[points="20 21 12 13.44 4 21 4 3 20 3 20 21"], ' +
+            'svg path[d^="M20 22a.999.999"], svg[aria-label="Save"], svg[aria-label="Remove"], ' +
+            'svg[aria-label="收藏"], svg[aria-label="取消收藏"], svg[aria-label="保存"]'
+        )?.closest('svg');
+        if (post.matches('article') && anchors.length) {
+            const last = anchors[anchors.length - 1];
+            if (!bookmark || last.contains(bookmark)) return last;
+        }
+        if (bookmark) return bookmark.parentElement?.parentElement;
+        return post.querySelector('section:has(svg)');
+    }
+
     function scan() {
         if (location.pathname.startsWith('/stories/')) {
             for (const header of document.querySelectorAll('section header')) {
-                attach(header.closest('section'), header, 'story');
+                const control = header.querySelector(playSvgPathSelector + ',' + pauseSvgPathSelector)?.closest('svg');
+                const host = control?.parentElement?.parentElement?.parentElement?.parentElement;
+                attach(header.closest('section'), host || header, 'story');
             }
             return;
         }
@@ -217,11 +245,14 @@
         const main = document.querySelector('main');
         if (!posts.length && main && route.test(location.pathname)) posts.push(main);
         for (const post of posts) {
-            const host = post.querySelector('section:has(svg), header') || post.querySelector('time')?.parentElement?.parentElement;
-            attach(post, host, 'post');
+            if (!post.querySelector('[' + marker + ']')) attach(post, postHost(post), 'post');
         }
         const profile = document.querySelector('main > header, main header:has(h2):not(article header)');
-        if (profile?.querySelector('img') && !profile.closest('article')) attach(profile, profile.querySelector('section') || profile, 'avatar');
+        if (profile?.querySelector('img') && !profile.closest('article')) {
+            const circle = profile.querySelector('section svg circle');
+            const host = circle?.parentElement?.parentElement?.parentElement;
+            attach(profile, host || profile.querySelector('section') || profile, 'avatar');
+        }
     }
 
     document.addEventListener('keydown', event => {

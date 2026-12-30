@@ -2,7 +2,7 @@
 
 [安装到篡改猴](https://raw.githubusercontent.com/zhoubingyi/Instagram-downloader/main/Instagram-downloader.user.js)
 
-登录 Instagram 网页版后，点击「↓ 下载」保存当前帖子。单张图片或单个视频直接保存，多项媒体按帖子顺序编号并打包为 ZIP。点击「↗」打开当前项。头像和限时动态也可以单独保存。
+登录 Instagram 网页版后，点击下载图标保存当前帖子。单张图片或单个视频直接保存，多项媒体按帖子顺序编号并打包为 ZIP。点击外链图标打开当前项。头像和限时动态也可以单独保存。
 
 - Alt + K 下载，Alt + I 打开当前项
 - Alt + J 和 Alt + L 切换上一项和下一项
