@@ -4,7 +4,7 @@
 // @namespace    https://github.com/zhoubingyi/Instagram-downloader
 // @author       zhoubingyi
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=instagram.com
-// @version      2.0.2
+// @version      2.0.3
 // @description  Save Instagram photos, videos, stories and avatars. Download carousels as one ordered ZIP.
 // @description:zh-CN  一键保存 Instagram 图片、视频、头像和限时动态，多图帖子按顺序打包下载。
 // @homepageURL  https://github.com/zhoubingyi/Instagram-downloader
@@ -67,9 +67,20 @@
         return variants?.slice().sort((a, b) => b.width - a.width)[0]?.url;
     }
 
+    // 优先使用原帖发布时间，按浏览器所在时区显示。
+    function downloadName(username, timestamp, datetime) {
+        const owner = username?.replace(/[^a-zA-Z0-9._]/g, '') || 'unknown';
+        const published = Number(timestamp) * 1000;
+        const date = new Date(published || Date.parse(datetime) || Date.now());
+        const pad = value => String(value).padStart(2, '0');
+        const day = [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('');
+        const time = [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad).join('');
+        return `Instagram-${owner}-${day}_${time}`;
+    }
+
     async function collect(scope, kind, all) {
         if (kind === 'avatar') {
-            return { name: location.pathname.split('/')[1], links: [source(scope.querySelector('img'))] };
+            return { name: downloadName(location.pathname.split('/')[1]), links: [source(scope.querySelector('img'))] };
         }
         const story = kind === 'story';
         const anchor = scope.querySelector('time')?.closest('a') ||
@@ -84,8 +95,11 @@
         const selected = pos >= 0 ? pos : Math.max(0, Number(new URL(location.href).searchParams.get('img_index') || 1) - 1);
         const info = await lookup(number);
         const album = info?.carousel_media || [];
-        const owner = info?.user?.username || scope.querySelector('header a')?.pathname.split('/')[1] || 'Instagram';
-        const name = owner + '-' + (story ? storyId || Date.now() : code || Date.now());
+        const owner = info?.user?.username || info?.caption?.user?.username ||
+            scope.querySelector('header a[href^="/"]')?.pathname.split('/')[1] ||
+            (story ? location.pathname.match(/^\/stories\/(?!highlights\/)([^/]+)/)?.[1] :
+                (anchor?.pathname || location.pathname).match(/^\/([\w.]+)\/(?:p|reel)\//)?.[1]);
+        const name = downloadName(owner, info?.taken_at, scope.querySelector('time[datetime]')?.dateTime);
         const expected = Math.max(album.length, info?.carousel_media_count || 0, dots.length);
         if (all && !story && (expected > 1 || info?.media_type === 8 || scope.querySelector('li[style*="translateX"]'))) {
             if (expected >= 2 && album.length === expected) return { name, links: album.map(best) };
@@ -119,7 +133,7 @@
             const blob = await response.blob();
             const format = blob.type.match(/^(?:image|video)\/(\w+)/)?.[1];
             if (!format || !blob.size) throw new Error('未取得有效的图片或视频');
-            const base = links.length === 1 ? name : String(i + 1).padStart(2, '0') + '-' + name;
+            const base = links.length === 1 ? name : name + '-' + String(i + 1).padStart(2, '0');
             files.push({ blob, name: base + '.' + (format === 'jpeg' ? 'jpg' : format) });
         }
         const packed = files.length > 1;
