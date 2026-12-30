@@ -4,7 +4,7 @@
 // @namespace    https://github.com/zhoubingyi/Instagram-downloader
 // @author       zhoubingyi
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=instagram.com
-// @version      2.0.4
+// @version      2.0.5
 // @description  Save Instagram photos, videos, stories and avatars. Download carousels as one ordered ZIP.
 // @description:zh-CN  一键保存 Instagram 图片、视频、头像和限时动态，多图帖子按顺序打包下载。
 // @homepageURL  https://github.com/zhoubingyi/Instagram-downloader
@@ -37,6 +37,7 @@
                 s.textContent.match(/"(?:X-IG-App-ID|instagramWebFBAppId)"\s*:\s*"?(\d+)/)?.[1]
             ).find(Boolean) || '936619743392459';
             const response = await fetch(path, {
+                credentials: 'include',
                 headers: { 'X-IG-App-ID': app, Accept: 'application/json' }
             });
             if (response.ok) return await response.json();
@@ -68,6 +69,9 @@
     }
 
     function best(item) {
+        if (item?.video_url) return item.video_url;
+        if (item?.is_video && !item.video_versions?.length) return item.video_resources?.at(-1)?.src;
+        if (item?.display_url && !item.video_versions?.length && item.media_type !== 2) return item.display_url;
         const variants = item?.media_type === 2 || item?.video_versions?.length ?
             item.video_versions : item?.image_versions2?.candidates;
         return variants?.slice().sort((a, b) => b.width - a.width)[0]?.url;
@@ -142,15 +146,85 @@
         if (items.length === 1) return items[0];
     }
 
-    async function collectStory() {
+    // 快拍合集的 ID 和其中每一条媒体的 ID 不同。
+    function selectReel(data, key) {
+        const candidates = [data?.reels?.[key], data?.reel, ...(data?.reels_media || [])];
+        return candidates.find(r => r?.items?.length && (!r.id || String(r.id) === key ||
+            String(r.id) === key.replace(/^highlight:/, '')));
+    }
+
+    function pageReel(key) {
+        // 页面首次打开时可能已带有当前合集，严格按 ID 匹配。
+        for (const script of document.querySelectorAll('script[type="application/json"]')) {
+            if (!script.textContent.includes(key)) continue;
+            let json;
+            try { json = JSON.parse(script.textContent); } catch { continue; }
+            const queue = [json];
+            while (queue.length) {
+                const value = queue.pop();
+                if (!value || typeof value !== 'object') continue;
+                if (String(value.id) === key && value.items?.length && !value.has_more) return value;
+                for (const child of Object.values(value)) {
+                    if (child && typeof child === 'object') queue.push(child);
+                }
+            }
+        }
+    }
+
+    async function fetchReel(key, minimum = 1) {
+        const path = '/api/v1/feed/reels_media/?reel_ids=' + encodeURIComponent(key);
+        const sources = [path, 'https://i.instagram.com' + path];
+        if (!key.startsWith('highlight:')) sources.push('/api/v1/feed/user/' + key + '/story/');
+        const complete = reel => reel && reel.items?.length >= Math.max(1, minimum, reel.media_count || 0) &&
+            !reel.has_more && !reel.more_available;
+        for (const url of sources) {
+            const reel = selectReel(await requestInfo(url), key);
+            if (complete(reel)) return reel;
+        }
+        const embedded = pageReel(key);
+        if (complete(embedded)) return embedded;
+    }
+
+    async function storyGroup(user, id, frame) {
+        const highlight = user === 'highlights';
+        let key;
+        if (highlight) {
+            if (!/^\d+$/.test(id)) throw new Error('未找到精选合集编号');
+            key = 'highlight:' + id;
+        } else {
+            const current = /^\d+$/.test(id) ? await lookup(id) : null;
+            const owner = current?.user;
+            if (owner?.username?.toLowerCase() === user.toLowerCase()) key = owner.pk_id || owner.pk || owner.id;
+            if (!key) {
+                const profile = await requestInfo('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(user));
+                key = profile?.data?.user?.id;
+            }
+            if (!/^\d+$/.test(key)) throw new Error('无法识别当前快拍的作者，请重新打开快拍');
+        }
+        const reel = await fetchReel(String(key), frame.count);
+        if (!reel) throw new Error('未取得完整快拍列表，请确认已登录并刷新快拍页面后重试');
+        const owner = reel.user?.username || reel.items[0].user?.username || (highlight ? frame.author : user);
+        const links = [], names = [];
+        for (const [i, entry] of reel.items.entries()) {
+            const mediaId = String(entry.id || entry.pk || '').split('_')[0];
+            let url = best(entry);
+            if (!url && /^\d+$/.test(mediaId)) url = best(await lookup(mediaId));
+            if (!url) throw new Error('无法读取第 ' + (i + 1) + ' 条快拍，未生成不完整的压缩包');
+            links.push(url);
+            names.push(downloadName(owner, entry.taken_at || entry.taken_at_timestamp));
+        }
+        return { name: names[0], names, links };
+    }
+
+    async function collectStory(all) {
         const [, , user, id] = location.pathname.split('/');
         const frame = captureStory();
+        if (all) return storyGroup(user, id, frame);
         const highlight = user === 'highlights';
         let item, owner;
         if (highlight && /^\d+$/.test(id)) {
             const key = 'highlight:' + id;
-            const data = await requestInfo('/api/v1/feed/reels_media/?reel_ids=' + encodeURIComponent(key));
-            const reel = data?.reels?.[key] || data?.reels_media?.find(r => r.id === key || String(r.id) === id);
+            const reel = await fetchReel(key);
             owner = reel?.user?.username;
             item = matchStory(reel?.items || [], frame);
             if (!item && frame.mediaId) item = await lookup(frame.mediaId);
@@ -169,7 +243,7 @@
         if (kind === 'avatar') {
             return { name: downloadName(location.pathname.split('/')[1]), links: [source(scope.querySelector('img'))] };
         }
-        if (kind === 'story') return collectStory();
+        if (kind === 'story') return collectStory(all);
         const anchor = scope.querySelector('time')?.closest('a') ||
             scope.querySelector('a[href*="/p/"],a[href*="/reel/"]');
         const code = anchor?.pathname.match(route)?.[1] || location.pathname.match(route)?.[1];
@@ -207,18 +281,21 @@
         a.click();
     }
 
-    async function deliver({ name, links }, save, report) {
+    async function deliver({ name, names, links }, save, report) {
         if (links.some(link => !link || !/^(https:|blob:)/.test(link))) throw new Error('部分媒体地址不可用');
         if (!save) return navigate(links[0]);
         const files = [];
         for (const [i, link] of links.entries()) {
             report((i + 1) + '/' + links.length);
-            const response = await fetch(link);
-            if (!response.ok) throw new Error('下载失败 HTTP ' + response.status);
+            const response = await fetch(link).catch(() => {
+                throw new Error('第 ' + (i + 1) + ' 项网络请求失败，请重新打开页面再试');
+            });
+            if (!response.ok) throw new Error('第 ' + (i + 1) + ' 项下载失败 HTTP ' + response.status);
             const blob = await response.blob();
             const format = blob.type.match(/^(?:image|video)\/(\w+)/)?.[1];
             if (!format || !blob.size) throw new Error('未取得有效的图片或视频');
-            const base = links.length === 1 ? name : name + '-' + String(i + 1).padStart(2, '0');
+            const suffix = links.length > 1 ? '-' + String(i + 1).padStart(Math.max(2, String(links.length).length), '0') : '';
+            const base = (names?.[i] || name) + suffix;
             files.push({ blob, name: base + '.' + (format === 'jpeg' ? 'jpg' : format) });
         }
         const packed = files.length > 1;
@@ -290,7 +367,7 @@
         for (const save of [false, true]) {
             const button = document.createElement('button');
             button.type = 'button';
-            button.title = save ? (kind === 'story' ? '下载当前动态 (Alt+K)' : '下载整组 (Alt+K)') : '打开当前媒体 (Alt+I)';
+            button.title = save ? (kind === 'story' ? '下载全部动态 (Alt+K)' : '下载整组 (Alt+K)') : '打开当前媒体 (Alt+I)';
             button.setAttribute('aria-label', button.title);
             button.style.cssText = 'display:inline-flex;border:0;background:transparent;color:inherit;cursor:pointer;margin:0;padding:0';
             button.innerHTML = save ? downloadIcon : openIcon;
